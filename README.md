@@ -28,7 +28,7 @@ Options: `python run.py --quick` (short trial), `--force` (redo), `--only abcd12
 
 ## Things to know
 - **The network output is the raw head** (boxes scaled to 0-1 inside the model, class scores, for OBB also the angle). NMS is done outside the model. The NMS-free top-k output of YOLO26 is not used because it mixes numbers of different scales, which INT8 cannot hold.
-- **OBB models**: rotated-box mAP is scored by `lib/yolo_io.py` (checked against Ultralytics' own validation: 0.756 vs 0.757 on 125 boxes). Test labels must be DOTA-style, 9 numbers per line: `class x1 y1 x2 y2 x3 y3 x4 y4` (normalised). Without such labels the report compares each variant with FP32 instead.
+- **OBB models**: rotated-box mAP is scored by `lib/yolo_io.py` (checked against Ultralytics' own validation: 0.756 vs 0.757 on 125 boxes). Test labels: one object per line, the four corners `x1 y1 x2 y2 x3 y3 x4 y4` (0-1 or pixels), optionally with the class number first, in a `.txt` named like the picture (next to it, or in `labels/` beside `images/`). Without a class number, and with more than one class in the model, boxes are scored without checking the class. Without such labels the report compares each variant with FP32 instead.
 - **Test pictures per model**: put them in `put_test_pictures_here/<model name>/` (for example `put_test_pictures_here/yolo26n-obb/images/...` and `.../labels/...`). Pictures directly in `put_test_pictures_here` are used for every model.
 - **Speed**: INT8 is not automatically faster. On the test laptop, yolo26n INT8 was about as fast as FP32 (size 3.5x smaller, memory down 30-40%). Always measure on the target device.
 - **Time**: about 37 minutes to build the seven files of yolo26n, plus about 10 minutes of measuring.

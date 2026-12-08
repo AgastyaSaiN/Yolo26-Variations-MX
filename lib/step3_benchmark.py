@@ -29,12 +29,18 @@ def cpu_plan(max_threads=4):
     return threads, [i * step for i in range(threads)], phys, logical
 
 
-def accuracy_obb(path, ds, nc, size, gt, shapes, preload):
+def accuracy_obb(path, ds, nc, size, gt, shapes, preload, agnostic=False):
     m = Model(path, 4, nc + 1)
     dets = []
     for (x, r, pad) in preload:
-        dets.append(yolo_io.decode_obb(m(x), nc, size, 0.001, 0.6, r, pad))
-    return yolo_io.score_obb(dets, gt, nc)
+        d = yolo_io.decode_obb(m(x), nc, size, 0.001, 0.6, r, pad, agnostic=agnostic)
+        if agnostic:
+            d[:, 6] = 0
+        dets.append(d)
+    out = yolo_io.score_obb(dets, gt, 1 if agnostic else nc)
+    if agnostic:
+        out["class_agnostic"] = True
+    return out
 
 
 def accuracy(path, ds, nc, size, gt, shapes, preload):
@@ -98,6 +104,7 @@ if __name__ == "__main__":
     print(f"{len(entries)} models to measure; runtime: {RUNTIME}", flush=True)
 
     ds = gt = shapes = preload = None
+    agnostic = False
     if a.data:
         obb = layout.get("task") == "obb"
         ds = yolo_io.Dataset(a.data, names=layout["names"], cols=9 if obb else 5)
@@ -106,6 +113,8 @@ if __name__ == "__main__":
             keep = [k for k, im in enumerate(ds.images) if str(im) not in ex]
             if keep and len(keep) < len(ds.images):
                 ds.images, ds.labels = [ds.images[k] for k in keep], [ds.labels[k] for k in keep]
+        if ds.missing:
+            print(f"WARNING: {len(ds.missing)} of {len(ds.images)} test pictures have no label file with the same name (they count as pictures without objects), for example {ds.missing[0].name}", flush=True)
         ds.subset(a.max_images)
         shapes, preload, good = [], [], []
         for k, p in enumerate(ds.images):
@@ -122,6 +131,16 @@ if __name__ == "__main__":
             print(f"WARNING: the labels use class number {labels_max}, but the model has only {nc} classes (0 to {nc - 1}).", flush=True)
         if obb:
             gt = yolo_io.obb_ground_truth(ds.labels, shapes)
+            n_boxes = sum(len(g[0]) for g in gt)
+            if not n_boxes:
+                sys.exit(f"ERROR: no labelled boxes were found for the {len(ds)} test pictures. Each picture needs a .txt with the same name, next to it or in a 'labels' folder beside 'images'.")
+            if any((g[0] < 0).any() for g in gt):
+                if nc == 1:
+                    gt = [(np.zeros_like(c), p) for c, p in gt]
+                else:
+                    agnostic = True
+                    gt = [(np.zeros_like(c), p) for c, p in gt]
+                    print(f"WARNING: the labels have no class number and the model has {nc} classes: boxes are scored WITHOUT checking the class.", flush=True)
             print(f"test set: {len(ds)} pictures, {sum(len(g[0]) for g in gt)} labelled rotated boxes", flush=True)
         else:
             gt = yolo_io.coco_ground_truth(ds.images, ds.labels, shapes, nc)
@@ -133,7 +152,10 @@ if __name__ == "__main__":
         for e in entries:
             r, t0 = res[e["file"]], time.time()
             try:
-                r.update((accuracy_obb if layout.get("task") == "obb" else accuracy)(models_dir / e["file"], ds, nc, size, gt, shapes, preload))
+                if layout.get("task") == "obb":
+                    r.update(accuracy_obb(models_dir / e["file"], ds, nc, size, gt, shapes, preload, agnostic))
+                else:
+                    r.update(accuracy(models_dir / e["file"], ds, nc, size, gt, shapes, preload))
                 print(f"   accuracy {e['file']}: mAP50-95 {r['mAP50-95']:.4f}  mAP50 {r['mAP50']:.4f}  F1 {r['F1']:.3f}  ({time.time() - t0:.0f} s)", flush=True)
             except Exception as ex:
                 r["error"] = f"accuracy: {type(ex).__name__}: {ex}"

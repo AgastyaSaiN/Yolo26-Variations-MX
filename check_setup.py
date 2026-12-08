@@ -15,12 +15,12 @@ JOBS = {"export": "read the .pt file and export it to ONNX", "tf": "convert to T
 
 
 def count_pictures(folder):
-    exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+    exts = {".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".dib", ".webp", ".tif", ".tiff", ".ppm", ".pgm", ".pnm", ".jp2"}
     return sum(1 for p in Path(folder).rglob("*") if p.suffix.lower() in exts) if Path(folder).exists() else 0
 
 
 def inputs():
-    pts = sorted((HERE / "put_pt_files_here").glob("*.pt"))
+    pts = sorted(p for p in (HERE / "put_pt_files_here").rglob("*") if p.is_file() and p.suffix.lower() in (".pt", ".pth"))
     test = HERE / "put_test_pictures_here"
     calib = HERE / "put_calibration_pictures_here"
     return pts, test, calib

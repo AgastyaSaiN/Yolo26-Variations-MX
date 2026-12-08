@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-IMG_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+IMG_EXT = {".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".dib", ".webp", ".tif", ".tiff", ".ppm", ".pgm", ".pnm", ".jp2"}
 
 
 # ----------------------------------------------------------------------------- pictures
@@ -97,6 +97,12 @@ class Dataset:
             self.images = list_images(source / "images") if (source / "images").exists() else list_images(source)
         if not self.images:
             raise FileNotFoundError(f"No pictures found for the dataset at {source}")
+        root = source.parent if source.suffix in (".yaml", ".yml") else source
+        self.by_name = {}                                      # label files anywhere in the test folder, by file name without ending
+        for t in Path(root).rglob("*"):
+            if t.suffix.lower() == ".txt" and t.is_file():
+                self.by_name.setdefault(t.stem, []).append(t)
+        self.missing = []                                      # pictures for which no label file was found
         self.labels = [self._label(p) for p in self.images]
 
     def __init_subclass__(cls, **kw):
@@ -109,8 +115,17 @@ class Dataset:
             f = Path(*parts[:k], "labels", *parts[k + 1:]).with_suffix(".txt")
         else:
             f = img_path.with_suffix(".txt")
+        if not f.exists():
+            f = img_path.with_suffix(".txt")                    # the label file next to the picture (same name)
+        if not f.exists():
+            same = self.by_name.get(img_path.stem, [])          # any other folder, if the name is unique
+            f = same[0] if len(same) == 1 else f
+        if not f.exists():
+            self.missing.append(img_path)
         if not f.exists() or not f.stat().st_size:
             return np.zeros((0, self.COLS), np.float32)
+        if self.COLS == 9:
+            return read_obb_label(f)
         return np.loadtxt(f, ndmin=2).astype(np.float32).reshape(-1, self.COLS)
 
     def __len__(self):
@@ -191,6 +206,26 @@ def precision_recall(dets, gt, n_images, conf=0.25, iou=0.5):
 
 
 # ----------------------------------------------------------------------------- rotated boxes (OBB)
+def read_obb_label(f):
+    """One object per line: x1 y1 x2 y2 x3 y3 x4 y4 (no class) or class x1 y1 ... y4. Returns (n, 9); the class is -1 where the line has none."""
+    rows = []
+    for n, line in enumerate(Path(f).read_text(encoding="utf-8-sig", errors="replace").splitlines(), 1):
+        t = line.replace(",", " ").split()
+        if not t:
+            continue
+        try:
+            v = [float(x) for x in t]
+        except ValueError:
+            v = []
+        if len(v) == 8:
+            v = [-1.0] + v
+        if len(v) != 9:
+            raise ValueError(f"{f}, line {n}: expected 8 corner numbers, or a class number and 8 corner numbers, got: {line.strip()[:80]}")
+        rows.append(v)
+    return np.array(rows, np.float32).reshape(-1, 9)
+
+
+
 def obb_corners(cx, cy, w, h, a):
     """Corner points (4, 2) of a rotated box, angle a in radians (the Ultralytics convention)."""
     c, s = np.cos(a), np.sin(a)
@@ -199,7 +234,7 @@ def obb_corners(cx, cy, w, h, a):
     return np.stack([ctr + v1 + v2, ctr + v1 - v2, ctr - v1 - v2, ctr - v1 + v2]).astype(np.float32)
 
 
-def decode_obb(pred, nc, box_scale, conf, iou, r, pad, max_det=300, pre_nms=1000):
+def decode_obb(pred, nc, box_scale, conf, iou, r, pad, max_det=300, pre_nms=1000, agnostic=False):
     """pred (N, 4 + nc + 1): x, y, w, h (0-1), class scores, angle (rad) -> (M, 7): cx, cy, w, h, angle, score, class in the original picture (pixels)."""
     p = np.ascontiguousarray(pred, dtype=np.float32).reshape(-1, 4 + nc + 1)
     scores = p[:, 4:4 + nc]
@@ -215,8 +250,8 @@ def decode_obb(pred, nc, box_scale, conf, iou, r, pad, max_det=300, pre_nms=1000
     box = p[:, :4] * box_scale
     ang = p[:, -1]
     chosen = []
-    for k in np.unique(j):
-        ii = np.nonzero(j == k)[0]
+    groups = [np.arange(len(j))] if agnostic else [np.nonzero(j == k)[0] for k in np.unique(j)]     # agnostic: one NMS over all classes
+    for ii in groups:
         rects = [((float(box[i, 0]), float(box[i, 1])), (float(box[i, 2]), float(box[i, 3])), float(np.degrees(ang[i]))) for i in ii]
         idx = cv2.dnn.NMSBoxesRotated(rects, sc[ii].tolist(), conf, iou)
         chosen += list(ii[np.array(idx, dtype=int).reshape(-1)])
@@ -237,10 +272,11 @@ def _poly_iou(a, b):
 
 
 def obb_ground_truth(labels, shapes):
-    """labels: per picture (n, 9) arrays class + 4 normalised corners -> per picture (classes, polygons in pixels)."""
+    """labels: per picture (n, 9) arrays class + 4 corners -> per picture (classes, polygons in pixels). Corners may be 0-1 or already in pixels."""
     out = []
     for lab, (h, w) in zip(labels, shapes):
-        polys = [(l[1:9].reshape(4, 2) * np.array([w, h])).astype(np.float32) for l in lab]
+        scale = np.array([1, 1]) if len(lab) and np.abs(lab[:, 1:9]).max() > 2 else np.array([w, h])        # above 2 = pixel coordinates
+        polys = [cv2.convexHull((l[1:9].reshape(4, 2) * scale).astype(np.float32)).reshape(-1, 2) for l in lab]      # any corner order
         out.append((lab[:, 0].astype(int), polys))
     return out
 

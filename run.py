@@ -21,7 +21,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
-IMG_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+IMG_EXT = {".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".dib", ".webp", ".tif", ".tiff", ".ppm", ".pgm", ".pnm", ".jp2"}
 HINTS = {
     1: "Check that the file is an Ultralytics YOLO26 checkpoint (detect or OBB). YOLOv5 files belong to the other tool (Base pt conversions and testing).",
     2: "Most often: not enough memory (close other programs, or use --quick for a smaller trial), or onnx2tf could not convert a layer of this model. "
@@ -51,14 +51,30 @@ def find_dataset(folder):
 
 
 def obb_labels_ok(path):
-    """True if the label files of the test set have 9 numbers per line (class + 4 corner points)."""
+    """True if the test set has rotated-box label lines: 8 corner numbers, or a class number and 8 corner numbers."""
     path = Path(path)
     root = path.parent if path.suffix in (".yaml", ".yml") else path
     for f in root.rglob("*.txt"):
-        for line in f.read_text(encoding="utf8", errors="replace").splitlines():
-            if line.strip():
-                return len(line.split()) == 9
+        for line in f.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+            t = line.replace(",", " ").split()
+            try:
+                [float(x) for x in t]
+            except ValueError:
+                continue                                       # README or other text
+            if len(t) in (8, 9):
+                return True
     return False
+
+
+def skipped_files(folder):
+    """Files in an input folder that are neither pictures nor label / description files."""
+    other = {".txt", ".yaml", ".yml", ".md", ".cache", ".json", ".xml", ".csv"}
+    return [p for p in Path(folder).rglob("*") if p.is_file() and p.suffix.lower() not in IMG_EXT | other and not p.name.startswith(".")]
+
+
+def model_files(folder):
+    """Every .pt / .pth file in the folder and its sub-folders, whatever the capital letters."""
+    return sorted(p for p in Path(folder).rglob("*") if p.is_file() and p.suffix.lower() in (".pt", ".pth"))
 
 
 def run_stage(title, cmd, log, env, cwd=None):
@@ -160,7 +176,7 @@ def process(pt, args, py, data, calib_dir, warnings_base):
     (work / "fidelity_images.txt").write_text("\n".join(map(str, random.Random(1).sample(fid_src, min(60, len(fid_src))))), encoding="utf8")
     if layout["task"] == "obb":
         if data[0] is not None and not obb_labels_ok(data[0]):
-            warnings.append("OBB (rotated box) model: the test labels are not rotated boxes (expected DOTA-style lines: class x1 y1 x2 y2 x3 y3 x4 y4, normalised), so accuracy was not measured.")
+            warnings.append("OBB (rotated box) model: the test labels are not rotated boxes (expected lines: x1 y1 x2 y2 x3 y3 x4 y4, optionally with a class number first), so accuracy was not measured.")
             data = (None, 0, False)
         if data[0] is None:
             warnings.append("OBB (rotated box) model without rotated-box labels: variants are compared with the FP32 baseline instead (same class, still found, box and angle error). Give labelled pictures for mAP.")
@@ -223,7 +239,15 @@ if __name__ == "__main__":
         check_setup.main(quiet=False)
         sys.exit(1)
     say(f"Python for export: {py['export']}\nPython for TFLite conversion: {py['tf']}\nPython for measuring: {py['bench']}")
-    pts = sorted((HERE / "put_pt_files_here").glob("*.pt"))
+    pts = model_files(HERE / "put_pt_files_here")
+    names = [p.stem for p in pts]
+    if len(set(names)) != len(names):
+        say("\nTwo model files have the same name (in different sub-folders). Rename one: the results folder is named after the file.")
+        sys.exit(1)
+    for d in ("put_test_pictures_here", "put_calibration_pictures_here"):
+        odd = skipped_files(HERE / d)
+        if odd:
+            say(f"\nWARNING: {len(odd)} files in {d} are NOT read (unknown picture type), for example: " + ", ".join(p.name for p in odd[:3]))
     if args.only:
         pts = [p for p in pts if p.stem == args.only]
     if not pts:

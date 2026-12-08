@@ -105,6 +105,8 @@ def main(result_dir):
         summary.append(f"The fastest INT8 variant that keeps at least 95% of the accuracy (or the closest to it) is <b>{short(best)}</b>: {best['retained_pct']:.1f}% of the baseline accuracy, "
                        f"{best['speedup']:.2f}x faster, {best['compression']:.2f}x smaller.")
     warnings = "".join(f"<li>{html.escape(w)}</li>" for w in info.get("warnings", []) + [f"{r['file']}: {r['error']}" for r in rows if r.get("error")])
+    if any(r.get("class_agnostic") for r in rows):
+        warnings += "<li>The test labels have no class number: accuracy shows how well boxes are found and placed, NOT whether the class is right.</li>"
     setup = [("Model file", info.get("pt", b["name"] + ".pt")), ("Classes", b["nc"]), ("Input size", f"{b['imgsz']} x {b['imgsz']}"),
              ("Test pictures (accuracy)", b["n_test_pictures"] or "none given: accuracy not measured"), ("Calibration pictures", b.get("n_calibration")),
              ("Computer", f"{b['physical_cores']} physical / {b['logical_cores']} logical cores; {b['threads']} threads pinned to CPUs {b['cpus']}"),
