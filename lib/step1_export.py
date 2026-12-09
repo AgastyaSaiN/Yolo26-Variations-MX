@@ -29,7 +29,16 @@ hi = len(net) - 1
 neck_start = next(i for i, l in enumerate(net) if type(l).__name__ == "Upsample")      # first Upsample opens the neck
 B = sorted({int(i) for l in net[neck_start:hi] for i in (l.f if isinstance(l.f, list) else [l.f]) if 0 <= int(i) < neck_start} | {neck_start - 1})
 head.stride = head.stride.float() / size                                                # boxes become 0-1
-tmp = y.export(format="onnx", imgsz=size, opset=13, simplify=False, end2end=False, device="cpu", verbose=False)
+# choose the raw head output on the model itself: the export option for it (end2end=...) differs between Ultralytics versions
+try:
+    head.end2end = False
+except AttributeError:
+    pass
+if getattr(head, "end2end", False):                                                     # read-only in this version: drop the end-to-end branch
+    for branch in ("one2one_cv2", "one2one_cv3", "one2one_cv4"):
+        if hasattr(head, branch):
+            delattr(head, branch)
+tmp = y.export(format="onnx", imgsz=size, opset=13, simplify=False, device="cpu", verbose=False)
 m = onnx.load(str(tmp)); m.ir_version = 9
 name = pt.stem
 onx = work / f"{name}_norm.onnx"
@@ -39,6 +48,13 @@ try:
 except OSError:
     pass
 names = [y.names[i] for i in sorted(y.names)]
+shape = [d.dim_value for d in m.graph.output[0].type.tensor_type.shape.dim]
+rows = 4 + len(names) + (1 if y.task == "obb" else 0)
+if len(shape) != 3 or shape[1] != rows or shape[2] <= rows:
+    import sys, ultralytics
+    onx.unlink()
+    sys.exit(f"ERROR: the export has output shape {shape}, but the tool needs [1, {rows}, number of positions] (the raw head output). "
+             f"Ultralytics version here: {ultralytics.__version__}. Do not continue with this export: every accuracy would be 0.")
 lay = {"name": name, "task": y.task, "imgsz": size, "nc": len(names), "names": names, "B": B, "N": N, "head_layer": hi,
        "onnx_norm": onx.name, "box_scale": size, "output_shape": [d.dim_value for d in m.graph.output[0].type.tensor_type.shape.dim]}
 (work / "layout.json").write_text(json.dumps(lay, indent=1))
