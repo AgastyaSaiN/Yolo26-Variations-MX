@@ -150,6 +150,24 @@ def region_names(work, calib_files, size):
     return out
 
 
+def order_outputs(model_bytes):
+    """Models with two outputs (OBB: output 0 = boxes + class scores, output 1 = the angle): the converters put them in different orders for the FP32 and the
+    INT8 files. Put the boxes + class scores FIRST in every file, so a program that reads 'output 0' always gets a detector-shaped output. Only the order
+    of the output list changes; no number in the model changes."""
+    from tensorflow.lite.tools import flatbuffer_utils as fu
+    m = fu.convert_bytearray_to_object(bytearray(model_bytes))
+    sg = m.subgraphs[0]
+    outs = [int(i) for i in sg.outputs]
+    if len(outs) != 2:
+        return model_bytes
+    is_angle = lambda i: len(sg.tensors[i].shape) == 3 and sg.tensors[i].shape[1] == 1
+    first = sorted(outs, key=is_angle)
+    if first == outs:
+        return model_bytes
+    sg.outputs = np.array(first, dtype=sg.outputs.dtype)
+    return bytes(fu.convert_object_to_bytearray(m))
+
+
 def build_int8(saved, design, per_channel, calib_files, size, deny):
     import tensorflow as tf
     conv = tf.lite.TFLiteConverter.from_saved_model(str(saved))
@@ -200,7 +218,7 @@ if __name__ == "__main__":
     say("2c. FP32 baseline")
     dst = out / f"{name}_fp32.tflite"
     if not dst.exists():
-        shutil.copy(saved_full / "full_float32.tflite", dst)
+        dst.write_bytes(order_outputs((saved_full / "full_float32.tflite").read_bytes()))
     entries = [{"file": dst.name, "design": "fp32", "granularity": "-", "label": "FP32 baseline"}]
 
     say(f"2d. INT8 variants with {len(calib)} calibration pictures (several minutes each)")
@@ -214,11 +232,16 @@ if __name__ == "__main__":
             if f.exists():
                 continue
             try:
-                f.write_bytes(build_int8(saved_full, design, pc, calib, size, deny.get(design, [])))
+                f.write_bytes(order_outputs(build_int8(saved_full, design, pc, calib, size, deny.get(design, []))))
                 say(f"   {f.name}: {f.stat().st_size / 1e6:.2f} MB ({time.time() - t0:.0f} s)")
             except Exception as e:
                 status[f.name] = f"{type(e).__name__}: {str(e)[:300]}"
                 say(f"   {f.name}: FAILED ({status[f.name]})")
+    for f in out.glob("*.tflite"):                       # safety pass over every file (also models made by an earlier run)
+        b = f.read_bytes()
+        nb = order_outputs(b)
+        if nb is not b:
+            f.write_bytes(nb)
     for e in entries:
         e["exists"] = (out / e["file"]).exists()
         e["size_mb"] = (out / e["file"]).stat().st_size / 1e6 if e["exists"] else None

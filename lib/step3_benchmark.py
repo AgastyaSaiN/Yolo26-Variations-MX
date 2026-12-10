@@ -76,6 +76,56 @@ def fidelity(path, base_out, preload, nc, nc_rows, size):
     return out
 
 
+def write_model_cards(models_dir, layout, entries, size, nc_rows, picture_files):
+    """Next to every .tflite: a .json 'model card' saying exactly what goes in and what comes out, with value ranges MEASURED on real pictures.
+    Any program that uses the model should read it. A wrong output shape or impossible value range is reported loudly."""
+    obb = layout.get("task") == "obb"
+    nc = layout["nc"]
+    rows = 4 + nc + (1 if obb else 0)
+    two_out = bool(layout.get("angle_output"))
+    pre = []
+    for f in picture_files[:3]:
+        img = yolo_io.read_image(f)
+        if img is not None:
+            pre.append(yolo_io.to_input(yolo_io.letterbox(img, size)[0]))
+    if not pre:
+        pre = [np.random.RandomState(0).rand(1, 3, size, size).astype(np.float32)]
+    problems = []
+    for e in entries:
+        path = models_dir / e["file"]
+        card = {"file": e["file"], "design": e["design"], "granularity": e["granularity"], "task": layout["task"], "classes": layout["names"], "n_classes": nc,
+                "input": {"shape": [1, size, size, 3], "colour": "RGB", "range": "0 to 1 (pixel / 255)", "preparation": "letterbox: keep the aspect ratio, pad with grey 114 to size x size"},
+                "output": {"shape": [1, rows, "number of positions"], "layout": "one column per candidate box; the rows are listed below" + ("; the angle is a SECOND output (its own tensor, shape [1, 1, positions]); output 0 holds the boxes and class scores only, output 1 the angle (this order is guaranteed)" if two_out else ""), "rows": [
+                    "0-3: x_center, y_center, width, height as fractions of the input size (multiply by the input size to get pixels)",
+                    (f"4-{3 + nc}" if nc > 1 else "4") + f": {nc} class score(s), 0 to 1, no separate objectness"] + ([f"{4 + nc}: ANGLE in radians (NOT a class score)"] if obb else []),
+                    "nms": "NOT inside the model: remove duplicate boxes afterwards" + (" (rotated NMS)" if obb else "")},
+                "reference_code": "predict.py and lib/yolo_io.py (decode_obb / decode)"}
+        try:
+            m = Model(path, 1, nc_rows)
+            shp = [int(v) for v in m.out["shape"]]
+            card["output"]["actual_shape"] = shp
+            tot = shp[1] + (1 if m.angle is not None else 0)
+            if two_out and [int(o["shape"][1]) for o in m.it.get_output_details()][0] == 1:
+                problems.append(f"{e['file']}: the angle output comes first; a program that reads 'output 0' would read the angle as boxes")
+            if m.angle is not None:
+                card["output"]["actual_shape_angle"] = [int(v) for v in m.angle["shape"]]
+            if len(shp) != 3 or tot != rows or shp[2] <= rows:
+                problems.append(f"{e['file']}: output shape {shp}{' + angle' if m.angle is not None else ''}, expected {rows} rows in total")
+            raws = [m(x) for x in pre]
+            raw = np.concatenate(raws)
+            mm = lambda a: [round(float(a.min()), 4), round(float(a.max()), 4)]
+            card["measured_on_pictures"] = {"n_pictures": len(pre), "box_xywh": mm(raw[:, :4]), "class_scores": mm(raw[:, 4:4 + nc])}
+            if obb:
+                card["measured_on_pictures"]["angle_rad"] = mm(raw[:, -1])
+            if raw[:, 4:4 + nc].min() < -0.05 or raw[:, 4:4 + nc].max() > 1.05:
+                problems.append(f"{e['file']}: class scores outside 0-1 {mm(raw[:, 4:4 + nc])}")
+        except Exception as ex:
+            problems.append(f"{e['file']}: {type(ex).__name__}: {ex}")
+            card["error"] = str(ex)
+        (models_dir / (Path(e["file"]).stem + ".json")).write_text(json.dumps(card, indent=1), encoding="utf8")
+    return problems
+
+
 def child(kind, *args):
     r = subprocess.run([sys.executable, str(HERE / "measure.py"), kind, *map(str, args)], capture_output=True, text=True, encoding="utf8", errors="replace")
     if r.returncode or not r.stdout.strip():
@@ -146,6 +196,14 @@ if __name__ == "__main__":
             gt = yolo_io.coco_ground_truth(ds.images, ds.labels, shapes, nc)
             print(f"test set: {len(ds)} pictures, {len(gt.dataset['annotations'])} labelled objects", flush=True)
 
+    card_pics = [l.strip() for l in Path(a.fidelity_pictures).read_text(encoding="utf8").splitlines() if l.strip()] if a.fidelity_pictures and Path(a.fidelity_pictures).exists() else [str(p) for p in (ds.images[:3] if ds is not None else [])]
+    try:
+        bad = write_model_cards(models_dir, layout, entries, size, nc_rows, card_pics)
+        print("model cards written next to every .tflite (what goes in, what comes out, measured value ranges)", flush=True)
+        for b in bad:
+            print(f"WARNING: model check: {b}", flush=True)
+    except Exception as ex:
+        print(f"WARNING: could not write the model cards: {type(ex).__name__}: {ex}", flush=True)
     res = {e["file"]: dict(e) for e in entries}
     threads, cpus, phys, logical = cpu_plan()
     if ds is not None:

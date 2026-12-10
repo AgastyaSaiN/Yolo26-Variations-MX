@@ -34,6 +34,15 @@ Options: `python run.py --quick` (short trial), `--force` (redo), `--only abcd12
 - **Time**: about 37 minutes to build the seven files of yolo26n, plus about 10 minutes of measuring.
 - Interrupting is safe: start again and finished steps are skipped.
 
+## Using the converted models in your own program
+Every `.tflite` has a `.json` "model card" next to it (written in step 3): input size and preparation, what each output row means, and the value ranges measured on real pictures.
+The output is the RAW head, one column per candidate box: `x y w h` (fractions 0-1 of the input size), the class score(s), and for OBB models the ANGLE in radians as the last row (it is not a class score).
+There is no NMS inside the model. `predict.py` (video, picture or folder) and `lib/yolo_io.py` (`decode_obb`, `decode`) show the correct reading; a program that treats the angle row as a second class will draw many false "class 1" boxes.
+
+```
+python predict.py --model results/abcd123/models/abcd123_m3_pc.tflite --source video.mp4
+```
+
 ## Three Python environments (one is enough if it has everything)
 - export: torch, ultralytics, onnx (numpy 2.x is fine)
 - tf: tensorflow 2.15.1, onnx2tf 1.28.8 (needs numpy 1.26.4)
